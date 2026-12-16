@@ -1,3 +1,4 @@
+import os
 import json
 import tempfile
 import unittest
@@ -18,6 +19,10 @@ class Notifications(unittest.TestCase):
             notify.setup()
 
     def test_private(self):
+        if os.name == "nt":
+            self.assertTrue(notify.CONFIG.read_bytes().startswith(b"DPAPI1:"))
+            self.assertNotIn(self.token.encode(), notify.CONFIG.read_bytes())
+            return
         self.assertEqual(notify.CONFIG.stat().st_mode & 0o777, 0o600)
 
     @patch("http.client.HTTPSConnection")

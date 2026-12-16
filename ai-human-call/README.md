@@ -1,5 +1,7 @@
 # AI Human Call
 
+**[Windows users start here](../WINDOWS.md)**. The commands below are for Linux and macOS.
+
 An agent can call your own phone, identify itself by name, ask one question and return your answer as JSON. Twilio handles voice and transcription. No separate AI voice subscription is needed. Each call has one response turn. The agent handles follow-up work.
 
 ## 1. Prepare Twilio
@@ -24,7 +26,7 @@ python -m pip install -r requirements.txt
 python -m unittest
 ~~~
 
-If already installed, update the existing clone with git pull --ff-only and skip cloning. Keep the parent folder for Telegram fallback. Tests use simulated calls.
+If already installed, update the existing clone with git pull --ff-only and skip cloning. Keep the parent folder for shared settings support and Telegram fallback. Tests use simulated calls.
 
 ## 3. Expose the listener
 
@@ -34,7 +36,7 @@ Use a stable HTTPS reverse proxy forwarding to http://127.0.0.1:8765. For a temp
 ngrok http 8765 --inspect=false
 ~~~
 
-Keep it running. Copy the HTTPS origin without a trailing slash or path. Allow GET /ready/* and POST /voice/* without redirects or browser challenges. Preserve the POST body and X-Twilio-Signature header. Disable request logging because callback data can contain PIN digits and transcripts. The CLI supplies callback URLs for each outbound call automatically.
+Keep it running. Copy the HTTPS origin without a trailing slash or path. Allow GET /audio/*, GET /ready/* and POST /voice/* without redirects or browser challenges. Preserve the POST body and X-Twilio-Signature header. Disable request logging because callback data can contain PIN digits and transcripts. The CLI supplies callback URLs for each outbound call automatically.
 
 ## 4. Configure privately
 
@@ -44,7 +46,7 @@ In the activated terminal from step 2 run
 python phone.py setup
 ~~~
 
-Enter SID, token, Twilio number, your phone, HTTPS origin, spoken name, language, retry and fallback choices, then a unique six-digit PIN twice. Hidden prompts do not echo. Never reuse a banking or device PIN. Select en-US, en-IN or hi-IN. For Hinglish try en-IN or hi-IN and test recognition. Mixed language accuracy varies. Provide the task message in the selected language.
+Enter SID, token, Twilio number, your phone, HTTPS origin, spoken name, language, retry and fallback choices, then a unique six-digit PIN twice. Next enter an optional [ElevenLabs](https://elevenlabs.io/) TTS key and voice ID. Leave the key blank for Twilio alone. Choose an accessible multilingual voice and check usage limits before dialing. Hidden prompts do not echo. Never reuse a banking or device PIN. Select en-US, en-IN or hi-IN. For Hinglish try en-IN or hi-IN and test recognition. Mixed language accuracy varies. Provide the task message in the selected language.
 
 Every call uses the saved spoken name. Run **python phone.py rename** to change it and restart the listener. For a matching on-screen name save the Twilio number as a contact. Carrier caller ID display varies.
 
@@ -94,4 +96,8 @@ Agents need shell access, outbound HTTPS and enough runtime to wait up to 450 se
 
 ## Privacy
 
-Settings contain plaintext provider credentials and a salted PIN hash in ~/.config/ai-human-call/settings.json. The local calls.db holds timestamps, prompts and responses. History shows the last 30 attempts with Unix timestamps. Records older than seven days are removed on the next database access. Restrict access to the OS account. Command arguments can appear in process lists and shell history. Twilio and the HTTPS proxy process sensitive data and may retain logs. The app does not request audio recordings. Use short non-sensitive messages and keep platform approval controls enabled.
+ElevenLabs receives the greeting and task before dialing when configured. It uses eleven_multilingual_v2. Two requests may consume credits even if unanswered. A retry reuses the clips. Synthesis failures use Twilio speech. A downstream MP3 playback failure can still interrupt delivery. Twilio always handles PIN, control prompts and speech recognition. Mixed-language accuracy varies.
+
+Temporary MP3 URLs are random bearer links valid for up to three minutes. Task playback requires the PIN step to succeed first. Expired media is purged on subsequent database access. Restrict local database access. Do not publish proxy logs or callback URLs.
+
+Windows encrypts newly saved provider settings with user-scoped DPAPI. The database is unencrypted on all platforms. On Linux and macOS settings contain plaintext provider credentials and a salted PIN hash in ~/.config/ai-human-call/settings.json. The local calls.db holds timestamps, prompts and responses. History shows the last 30 attempts with Unix timestamps. Records older than seven days are removed on the next database access. Restrict access to the OS account. Command arguments can appear in process lists and shell history. Twilio and the HTTPS proxy process sensitive data and may retain logs. The app does not request audio recordings. Use short non-sensitive messages and keep platform approval controls enabled.

@@ -5,7 +5,7 @@ import http.client
 import json
 import os
 import re
-import tempfile
+from private_config import read_config, write_config
 import warnings
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,15 +28,13 @@ def setup():
         chat = getpass.getpass("Numeric Telegram chat ID: ").strip()
     validate(token, chat)
     CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=CONFIG.parent, delete=False) as f:
-        json.dump([token, chat], f)
-    os.replace(f.name, CONFIG)
+    write_config(CONFIG, [token, chat])
     print("Saved locally. Run the test command and verify the destination.")
 
 
 def send(event, task, detail):
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    token, chat = json.loads(CONFIG.read_text())
+    token, chat = read_config(CONFIG)
     validate(token, chat)
     message = f"{event.upper()} | {now}\nTask: {task}\nUpdate: {detail}"
     message = message.replace(token, "[hidden]").replace(chat, "[hidden]")

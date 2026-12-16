@@ -1,4 +1,12 @@
-# Telegram agent updates
+# AI agent calls and Telegram updates
+
+Receive a phone call when your agent finishes, needs a review or gets stuck. Hear a personalized introduction, enter a PIN and give one spoken answer or a keypad decision. Keep routine progress in Telegram.
+
+**[Windows setup](WINDOWS.md)** · **[Linux and macOS setup](ai-human-call/README.md)** · **[Download ZIP](https://github.com/avinash180412/telegram-agent-updates/archive/refs/heads/main.zip)**
+
+Twilio places calls and recognizes speech. Optional ElevenLabs synthesis reads the greeting and task. If synthesis fails, Twilio reads them. PIN and keypad prompts always use Twilio. Telegram can send a generic alert for unresolved calls. Trial access depends on your account and country. Calls and synthesis can cost money.
+
+## Telegram only
 
 Requires Python 3.9+ on Linux or macOS and HTTPS access to api.telegram.org.
 

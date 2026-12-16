@@ -3,6 +3,8 @@ name: telegram-agent-updates
 description: Send timestamped Telegram notifications throughout every authorized task, including progress, questions, approvals, loops, errors and final outcomes.
 ---
 
+On Windows use the repository root's .venv/Scripts/python.exe and the absolute script path. Keep the checkout intact. Pass arguments separately. Follow the owner's event preferences.
+
 Run this immediately for each event using the absolute path beside this SKILL.md. Pass arguments separately or quote them safely.
 
     python3 /path/to/notify.py send input 'Release check' 'Which release should I verify? Reply in the agent chat.'

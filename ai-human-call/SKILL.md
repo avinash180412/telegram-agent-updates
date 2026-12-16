@@ -3,6 +3,8 @@ name: ai-human-call
 description: Call the configured owner on task completion, review, missing information, human action, approvals, blockers, repeated failures or loops. Return one telephone response to the current agent.
 ---
 
+On Windows use the repository root's .venv/Scripts/python.exe and the absolute script path. Keep the checkout intact. Pass arguments separately. Follow the owner's event preferences.
+
 Use only when the owner has enabled phone updates. Calls cost money. Never change the configured recipient or read credentials. Run the installed virtual environment's Python and phone.py using absolute paths, safe separate arguments and a 450 second timeout.
 
     ~/.local/share/ai-call-env/bin/python ~/.agents/skills/ai-human-call/phone.py call review 'Design review. What should change in the header?'

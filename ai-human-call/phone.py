@@ -1,5 +1,5 @@
 import requests
-import argparse, getpass, hashlib, hmac, json, os, re, secrets, sqlite3, sys, tempfile, time, warnings
+import argparse, getpass, hashlib, hmac, json, os, re, secrets, sqlite3, sys, time, warnings
 from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -10,6 +10,11 @@ from twilio.http.http_client import TwilioHttpClient
 from twilio.twiml.voice_response import VoiceResponse
 from waitress import serve
 from subprocess import run
+
+from speech import clips
+
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+from private_config import read_config, write_config
 
 HOME = Path.home() / ".config/ai-human-call"
 CONFIG = HOME / "settings.json"
@@ -75,14 +80,19 @@ def setup():
         raise SystemExit("Check PIN or phone numbers.")
     c["salt"] = secrets.token_hex(16)
     c["hash"] = digest(c.pop("pin"), c["salt"])
+    c["eleven"] = getpass.getpass(
+        "ElevenLabs API key (Enter for Twilio voice only): "
+    ).strip()
+    if c["eleven"]:
+        c["voice"] = input("ElevenLabs voice ID: ").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", c["voice"]):
+            raise SystemExit("Invalid voice ID")
     save(c)
 
 
 def save(c):
     c["probe"] = secrets.token_hex(32)
-    with tempfile.NamedTemporaryFile("w", dir=HOME, delete=False) as f:
-        json.dump(c, f)
-    os.replace(f.name, CONFIG)
+    write_config(CONFIG, c)
     print("Saved. Start or restart the listener.")
 
 
@@ -95,7 +105,11 @@ def db():
             con.execute(
                 "CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY,started INTEGER,event TEXT,message TEXT,sid TEXT,state TEXT,answer TEXT)"
             )
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS media (id TEXT, part TEXT, ticket TEXT PRIMARY KEY, audio BLOB, expires INTEGER)"
+            )
             con.execute("BEGIN IMMEDIATE")
+            con.execute("DELETE FROM media WHERE expires <= ?", (time.time(),))
             con.execute("DELETE FROM calls WHERE started < ?", (time.time() - 604800,))
             yield con
     finally:
@@ -110,6 +124,22 @@ def listener(c):
     @app.get("/ready/<nonce>")
     def ready(nonce):
         return proof(c, nonce)
+
+    @app.get("/audio/<ticket>.mp3")
+    def audio(ticket):
+        with db() as con:
+            item = con.execute(
+                """SELECT audio FROM media JOIN calls USING(id)
+            WHERE ticket=? AND (part='intro' OR state IN ('reply','delivered','feedback','approved','declined'))""",
+                (ticket,),
+            ).fetchone()
+            if not item:
+                abort(404)
+            return Response(
+                item["audio"],
+                mimetype="audio/mpeg",
+                headers={"Cache-Control": "private, no-store"},
+            )
 
     @app.post("/voice/<key>/<step>")
     def voice(key, step):
@@ -134,7 +164,14 @@ def listener(c):
             lang = c["lang"]
             intro, pin, choice, speak, thanks, voice_name = LANG[lang]
 
-            def say(node, text):
+            def say(node, text, part=None):
+                if part:
+                    clip = con.execute(
+                        "SELECT ticket FROM media WHERE id=? AND part=?", (key, part)
+                    ).fetchone()
+                    if clip:
+                        node.play(c["url"] + "/audio/" + clip["ticket"] + ".mp3")
+                        return
                 node.say(text, language=lang, voice=voice_name)
 
             def gather(stage, count):
@@ -154,12 +191,12 @@ def listener(c):
             digits = form.get("Digits", "")
             state, answer = "unconfirmed", ""
             if step == "start":
-                say(v, intro + ", " + c["name"] + ".")
+                say(v, intro + ", " + c["name"] + ".", "intro")
                 say(gather("pin", 6), pin)
                 state = "pin"
             elif step == "pin":
                 if hmac.compare_digest(digest(digits, c["salt"]), c["hash"]):
-                    say(v, row["message"])
+                    say(v, row["message"], "task")
                     if row["event"] == "completed":
                         state = "delivered"
                     else:
@@ -187,7 +224,7 @@ def listener(c):
     return app
 
 
-def attempt(c, client, event, message):
+def attempt(c, client, event, message, audio=None):
     key = secrets.token_hex(16)
     start = int(time.time())
     with db() as con:
@@ -195,6 +232,11 @@ def attempt(c, client, event, message):
             "INSERT INTO calls VALUES(?,?,?,?,NULL,'start','')",
             (key, start, event, message),
         )
+        for part, data in (audio or {}).items():
+            con.execute(
+                "INSERT INTO media VALUES(?,?,?,?,?)",
+                (key, part, secrets.token_urlsafe(32), data, start + 180),
+            )
     try:
         call = client.calls.create(
             to=c["target"],
@@ -269,7 +311,7 @@ def main():
             ):
                 print(json.dumps(dict(r)))
         return
-    c = json.loads(CONFIG.read_text())
+    c = read_config(CONFIG)
     if a.cmd == "rename":
         name = input("New spoken name: ").strip()
         if not re.fullmatch(r"[\w\u0900-\u097f .'-]{1,40}", name):
@@ -283,16 +325,19 @@ def main():
         return serve(listener(c), host="127.0.0.1", port=8765)
     if not 1 <= len(a.message.strip()) <= 400 or re.search(r"[\x00-\x1f]", a.message):
         p.error("Use 1 to 400 printable characters")
+    audio = {}
     try:
         check(c)
+        audio = clips(c, LANG[c["lang"]][0] + ", " + c["name"] + ".", a.message)
         client = Client(c["sid"], c["token"], http_client=TwilioHttpClient(timeout=10))
-        state, answer = attempt(c, client, a.event, a.message)
+        state, answer = attempt(c, client, a.event, a.message, audio)
         if state in ("busy", "no-answer") and c["retry"] == "y":
             time.sleep(20)
-            state, answer = attempt(c, client, a.event, a.message)
+            state, answer = attempt(c, client, a.event, a.message, audio)
     except Exception:
         state, answer = "error", ""
     result = dict(
+        voice="elevenlabs" if audio else "twilio",
         event=a.event,
         state=state,
         answer=answer,

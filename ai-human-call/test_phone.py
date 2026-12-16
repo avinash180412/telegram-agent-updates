@@ -112,3 +112,89 @@ class Calls(unittest.TestCase):
             phone.check(self.c)
             with self.assertRaises(ValueError):
                 phone.check(dict(self.c, probe="stale"))
+
+    def test_private_audio(self):
+        with phone.db() as con:
+            for part in ("intro", "task"):
+                con.execute(
+                    "INSERT INTO media VALUES('abc',?,?,?,?)",
+                    (part, part, b"audio", int(time.time()) + 100),
+                )
+        self.assertIn(b"/audio/intro.mp3", self.post("start").data)
+        self.assertEqual(self.client.get("/audio/task.mp3").status_code, 404)
+        self.assertIn(b"/audio/task.mp3", self.post("pin", Digits="123456").data)
+        self.assertEqual(self.client.get("/audio/task.mp3").data, b"audio")
+        with phone.db() as con:
+            con.execute("UPDATE media SET expires=0")
+        self.assertEqual(self.client.get("/audio/task.mp3").status_code, 404)
+
+    @patch("speech.requests.post")
+    def test_voice(self, post):
+        import requests
+
+        c = dict(self.c, eleven="dummy", voice="sample")
+        post.return_value = MagicMock(
+            status_code=200, headers={"Content-Type": "audio/mpeg"}, content=b"x" * 500
+        )
+        self.assertEqual(set(phone.clips(c, "hello", "question")), {"intro", "task"})
+        post.return_value.status_code = 429
+        self.assertEqual(phone.clips(c, "hello", "question"), {})
+        post.side_effect = requests.Timeout()
+        self.assertEqual(phone.clips(c, "hello", "question"), {})
+        post.reset_mock()
+        self.assertEqual(phone.clips(self.c, "hello", "question"), {})
+        post.assert_not_called()
+
+    def test_setup_and_rename(self):
+        import sys
+
+        config = phone.HOME / "settings.json"
+        with patch.object(phone, "CONFIG", config):
+            with patch(
+                "getpass.getpass",
+                side_effect=[
+                    "AC" + "f" * 32,
+                    "x" * 32,
+                    "+" + "1" * 11,
+                    "+" + "2" * 11,
+                    "123456",
+                    "123456",
+                    "dummy",
+                ],
+            ), patch(
+                "builtins.input",
+                side_effect=["https://example.org", "Sky", "en-IN", "y", "n", "sample"],
+            ):
+                phone.setup()
+            settings = phone.read_config(config)
+            self.assertEqual(settings["voice"], "sample")
+            self.assertNotIn("pin", settings)
+            with patch.object(sys, "argv", ["phone.py", "rename"]), patch(
+                "builtins.input", return_value="आशा"
+            ):
+                phone.main()
+            updated = phone.read_config(config)
+            self.assertEqual(updated["name"], "आशा")
+            self.assertNotEqual(updated["probe"], settings["probe"])
+
+    def test_retry_reuses_audio(self):
+        import sys
+
+        settings = dict(self.c, retry="y", fallback="n", sid="dummy")
+        with patch.object(
+            sys, "argv", ["phone.py", "call", "review", "How?"]
+        ), patch.object(phone, "read_config", return_value=settings), patch.object(
+            phone, "check"
+        ), patch.object(
+            phone, "Client"
+        ), patch.object(
+            phone, "clips", return_value={"intro": b"mp3"}
+        ) as clips, patch.object(
+            phone.time, "sleep"
+        ), patch.object(
+            phone, "attempt", side_effect=[("busy", ""), ("feedback", "blue")]
+        ) as attempt:
+            phone.main()
+            clips.assert_called_once()
+            self.assertEqual(attempt.call_count, 2)
+            self.assertEqual(attempt.call_args_list[0], attempt.call_args_list[1])
