@@ -1,0 +1,4 @@
+Flask>=3.1,<4
+twilio>=9.5,<10
+waitress>=3,<4
+requests>=2.32,<3

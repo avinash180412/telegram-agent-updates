@@ -17,3 +17,7 @@ Requires Python 3.9+ on Linux or macOS and HTTPS access to api.telegram.org.
 Other runtimes can call the same CLI from lifecycle hooks. Run setup under the same OS account as the agent. Messages are one-way. Answer questions in the original session. Agents must invoke the script for each event. Frozen or terminated agents need an independent watchdog. Delivery depends on network access and Telegram availability.
 
 Run offline checks with python3 -m unittest.
+
+## Interactive phone calls
+
+[Install AI Human Call](ai-human-call/README.md) for named voice calls, spoken feedback, PIN-protected keypad approvals and optional Telegram fallback.

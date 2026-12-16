@@ -1,0 +1,329 @@
+import requests
+import argparse, getpass, hashlib, hmac, json, os, re, secrets, sqlite3, sys, tempfile, time, warnings
+from pathlib import Path
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from flask import Flask, request, abort, Response
+from twilio.request_validator import RequestValidator
+from twilio.rest import Client
+from twilio.http.http_client import TwilioHttpClient
+from twilio.twiml.voice_response import VoiceResponse
+from waitress import serve
+from subprocess import run
+
+HOME = Path.home() / ".config/ai-human-call"
+CONFIG = HOME / "settings.json"
+EVENTS = "completed approval review input blocked loop failed".split()
+LANG = {
+    "en-US": (
+        "Your AI assistant",
+        "Enter your six digit call PIN.",
+        "Press 1 to approve or 2 to decline.",
+        "Speak your answer after the prompt.",
+        "Response received.",
+        "Polly.Joanna",
+    ),
+    "en-IN": (
+        "Your AI assistant",
+        "Enter your six digit call PIN.",
+        "Press 1 to approve or 2 to decline.",
+        "Speak your answer now.",
+        "Response received.",
+        "Polly.Aditi",
+    ),
+    "hi-IN": (
+        "आपकी ए आई सहायक",
+        "छह अंकों का कॉल पिन डालें।",
+        "स्वीकार करने के लिए एक, मना करने के लिए दो दबाएँ।",
+        "अब अपना जवाब बोलें।",
+        "जवाब मिल गया।",
+        "Polly.Aditi",
+    ),
+}
+
+
+def digest(pin, salt):
+    return hashlib.scrypt(pin.encode(), salt=salt.encode(), n=16384, r=8, p=1).hex()
+
+
+def setup():
+    HOME.mkdir(parents=True, exist_ok=True, mode=0o700)
+    warnings.simplefilter("error", getpass.GetPassWarning)
+    c = {}
+    for key, label, pattern in [
+        ("sid", "Twilio Account SID", r"AC[0-9a-fA-F]{32}"),
+        ("token", "Twilio auth token", r"[A-Za-z0-9]{32}"),
+        ("source", "Twilio voice number", r"\+[1-9][0-9]{7,14}"),
+        ("target", "Your phone", r"\+[1-9][0-9]{7,14}"),
+        ("url", "Public HTTPS origin", r"https://[A-Za-z0-9.-]+"),
+        ("name", "Spoken assistant name", r"[\w\u0900-\u097f .'-]{1,40}"),
+        ("lang", "Language (en-US/en-IN/hi-IN)", r"en-US|en-IN|hi-IN"),
+        ("retry", "Retry once if busy or unanswered (y/n)", r"[yn]"),
+        ("fallback", "Telegram fallback (y/n)", r"[yn]"),
+        ("pin", "New six digit call PIN", r"[0-9]{6}"),
+    ]:
+        prompt = (
+            getpass.getpass
+            if key in ("sid", "token", "source", "target", "pin")
+            else input
+        )
+        value = prompt(label + ": ").strip()
+        if not re.fullmatch(pattern, value):
+            raise SystemExit("Invalid " + label)
+        c[key] = value
+    if c["pin"] != getpass.getpass("Repeat PIN: ") or c["source"] == c["target"]:
+        raise SystemExit("Check PIN or phone numbers.")
+    c["salt"] = secrets.token_hex(16)
+    c["hash"] = digest(c.pop("pin"), c["salt"])
+    save(c)
+
+
+def save(c):
+    c["probe"] = secrets.token_hex(32)
+    with tempfile.NamedTemporaryFile("w", dir=HOME, delete=False) as f:
+        json.dump(c, f)
+    os.replace(f.name, CONFIG)
+    print("Saved. Start or restart the listener.")
+
+
+@contextmanager
+def db():
+    con = sqlite3.connect(HOME / "calls.db", timeout=5)
+    con.row_factory = sqlite3.Row
+    try:
+        with con:
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY,started INTEGER,event TEXT,message TEXT,sid TEXT,state TEXT,answer TEXT)"
+            )
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("DELETE FROM calls WHERE started < ?", (time.time() - 604800,))
+            yield con
+    finally:
+        con.close()
+
+
+def listener(c):
+    app = Flask(__name__, static_folder=None)
+    app.config["MAX_CONTENT_LENGTH"] = 32768
+    app.logger.disabled = True
+
+    @app.get("/ready/<nonce>")
+    def ready(nonce):
+        return proof(c, nonce)
+
+    @app.post("/voice/<key>/<step>")
+    def voice(key, step):
+        form = request.form
+        url = c["url"] + request.path
+        if not RequestValidator(c["token"]).validate(
+            url, form, request.headers.get("X-Twilio-Signature", "")
+        ):
+            abort(403)
+        with db() as con:
+            row = con.execute("SELECT * FROM calls WHERE id=?", (key,)).fetchone()
+            if (
+                not row
+                or not row["sid"]
+                or row["sid"] != form.get("CallSid")
+                or row["started"] + 180 <= time.time()
+            ):
+                abort(403)
+            if step != row["state"] or step not in ("start", "pin", "reply"):
+                abort(409)
+            v = VoiceResponse()
+            lang = c["lang"]
+            intro, pin, choice, speak, thanks, voice_name = LANG[lang]
+
+            def say(node, text):
+                node.say(text, language=lang, voice=voice_name)
+
+            def gather(stage, count):
+                args = (
+                    dict(input="dtmf", num_digits=count)
+                    if count
+                    else dict(input="speech", language=lang, speech_timeout="auto")
+                )
+                return v.gather(
+                    action=url.rsplit("/", 1)[0] + "/" + stage,
+                    method="POST",
+                    timeout=8,
+                    action_on_empty_result=True,
+                    **args
+                )
+
+            digits = form.get("Digits", "")
+            state, answer = "unconfirmed", ""
+            if step == "start":
+                say(v, intro + ", " + c["name"] + ".")
+                say(gather("pin", 6), pin)
+                state = "pin"
+            elif step == "pin":
+                if hmac.compare_digest(digest(digits, c["salt"]), c["hash"]):
+                    say(v, row["message"])
+                    if row["event"] == "completed":
+                        state = "delivered"
+                    else:
+                        binary = row["event"] == "approval"
+                        say(
+                            gather("reply", 1 if binary else None),
+                            choice if binary else speak,
+                        )
+                        state = "reply"
+            else:
+                if row["event"] == "approval":
+                    state = {"1": "approved", "2": "declined"}.get(digits, state)
+                else:
+                    answer = form.get("SpeechResult", "").strip()[:1000]
+                    if answer:
+                        state = "feedback"
+                if state != "unconfirmed":
+                    say(v, thanks)
+            v.hangup()
+            con.execute(
+                "UPDATE calls SET state=?,answer=? WHERE id=?", (state, answer, key)
+            )
+            return Response(str(v), mimetype="text/xml")
+
+    return app
+
+
+def attempt(c, client, event, message):
+    key = secrets.token_hex(16)
+    start = int(time.time())
+    with db() as con:
+        con.execute(
+            "INSERT INTO calls VALUES(?,?,?,?,NULL,'start','')",
+            (key, start, event, message),
+        )
+    try:
+        call = client.calls.create(
+            to=c["target"],
+            from_=c["source"],
+            url=c["url"] + "/voice/" + key + "/start",
+            method="POST",
+            timeout=25,
+            time_limit=150,
+        )
+        with db() as con:
+            con.execute("UPDATE calls SET sid=? WHERE id=?", (call.sid, key))
+        check = 0
+        while time.time() < start + 180:
+            with db() as con:
+                row = con.execute("SELECT * FROM calls WHERE id=?", (key,)).fetchone()
+            if row["state"] not in ("start", "pin", "reply"):
+                return row["state"], row["answer"]
+            if time.time() >= check:
+                status = client.calls(call.sid).fetch().status
+                if status in ("busy", "no-answer", "failed", "canceled", "completed"):
+                    with db() as con:
+                        con.execute(
+                            "UPDATE calls SET state=? WHERE id=? AND state IN ('start','pin','reply')",
+                            (status if status != "completed" else "unconfirmed", key),
+                        )
+                        row = con.execute(
+                            "SELECT * FROM calls WHERE id=?", (key,)
+                        ).fetchone()
+                    return row["state"], row["answer"]
+                check = time.time() + 6
+            time.sleep(1)
+        return "expired", ""
+    finally:
+        with db() as con:
+            con.execute(
+                "UPDATE calls SET state='expired' WHERE id=? AND state IN ('start','pin','reply')",
+                (key,),
+            )
+
+
+def proof(c, nonce):
+    return hmac.new(c["probe"].encode(), nonce.encode(), "sha256").hexdigest()
+
+
+def check(c):
+    nonce = secrets.token_hex(16)
+    response = requests.get(
+        c["url"] + "/ready/" + nonce, timeout=8, allow_redirects=False
+    )
+    if response.status_code != 200 or not hmac.compare_digest(
+        response.content, proof(c, nonce).encode()
+    ):
+        raise ValueError("Listener mismatch")
+
+
+def main():
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for cmd in ("setup", "serve", "history", "check", "rename"):
+        sub.add_parser(cmd)
+    call = sub.add_parser("call")
+    call.add_argument("event", choices=EVENTS)
+    call.add_argument("message")
+    os.umask(0o077)
+    a = p.parse_args()
+    if a.cmd == "setup":
+        return setup()
+    if a.cmd == "history":
+        with db() as con:
+            for r in con.execute(
+                "SELECT started,event,state,answer FROM calls ORDER BY started DESC LIMIT 30"
+            ):
+                print(json.dumps(dict(r)))
+        return
+    c = json.loads(CONFIG.read_text())
+    if a.cmd == "rename":
+        name = input("New spoken name: ").strip()
+        if not re.fullmatch(r"[\w\u0900-\u097f .'-]{1,40}", name):
+            p.error("Invalid name")
+        c["name"] = name
+        return save(c)
+    if a.cmd == "check":
+        check(c)
+        return print("Public listener matches local configuration.")
+    if a.cmd == "serve":
+        return serve(listener(c), host="127.0.0.1", port=8765)
+    if not 1 <= len(a.message.strip()) <= 400 or re.search(r"[\x00-\x1f]", a.message):
+        p.error("Use 1 to 400 printable characters")
+    try:
+        check(c)
+        client = Client(c["sid"], c["token"], http_client=TwilioHttpClient(timeout=10))
+        state, answer = attempt(c, client, a.event, a.message)
+        if state in ("busy", "no-answer") and c["retry"] == "y":
+            time.sleep(20)
+            state, answer = attempt(c, client, a.event, a.message)
+    except Exception:
+        state, answer = "error", ""
+    result = dict(
+        event=a.event,
+        state=state,
+        answer=answer,
+        time=datetime.now(timezone.utc).isoformat(),
+    )
+    if (
+        state not in ("approved", "declined", "feedback", "delivered")
+        and c["fallback"] == "y"
+    ):
+        script = Path(__file__).resolve().parent.parent / "notify.py"
+        result["telegram"] = (
+            run(
+                [
+                    sys.executable,
+                    str(script),
+                    "send",
+                    "blocked",
+                    "Agent call",
+                    a.event + " call unresolved. Check the agent chat.",
+                ],
+                capture_output=True,
+            ).returncode
+            == 0
+        )
+    print(json.dumps(result))
+    if state not in ("approved", "declined", "feedback", "delivered"):
+        raise SystemExit(2)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        sys.exit("Unable to run. Check setup, file permissions and listener port.")
