@@ -75,3 +75,9 @@ Read [privacy and limitations](ai-human-call/README.md#privacy) before enabling 
 ### Check passes but Test reports error
 
 Run **Diagnose.bat** from the same Windows account as Setup. This checks the listener, recent local call ID presence and Twilio account and number records without dialing or synthesizing speech. A missing source can also be an external verified caller ID. If a trial destination is unlisted, check Verified Caller IDs in Twilio Console. This check cannot confirm all destination restrictions or ElevenLabs access. Test.bat reports separate ElevenLabs and Twilio errors when available. Check Twilio call logs before retrying to avoid a duplicate charge.
+
+### Isolate provider failures
+
+- TestVoice.bat synthesizes one short phrase and discards the audio. It can consume ElevenLabs credits. It never dials.
+- TestTrial.bat places one real call using Twilio's sample voice template. It skips ElevenLabs, your tunnel and the agent's PIN flow. It can consume minutes. Do not enter a PIN during this test.
+- A successful sample does not establish that custom outbound webhooks are enabled. Check the [Voice trial restrictions](https://www.twilio.com/docs/usage/trials/try-out-voice#using-the-voice-api) and compare the Console's Try out Voice request. Trial numbers and automatically verified recipients may be absent from the legacy number lists.

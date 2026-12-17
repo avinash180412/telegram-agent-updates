@@ -26,6 +26,26 @@ def synthesize(config, text):
     return response.content
 
 
+def voice_error(response):
+    code = response.status_code
+    try:
+        detail = response.json().get("detail", {})
+        reason = detail.get("status") if isinstance(detail, dict) else None
+    except (ValueError, AttributeError):
+        reason = None
+    hints = {
+        "invalid_api_key": "Replace the ElevenLabs API key.",
+        "missing_permissions": "Enable text-to-speech on the key.",
+        "quota_exceeded": "Check remaining credits and key limit.",
+        "voice_not_found": "Check voice ID and access.",
+        "detected_unusual_activity": "Check account restrictions with ElevenLabs support.",
+        "paid_plan_required": "Check plan access for this voice.",
+    }
+    if isinstance(reason, str) and reason in hints:
+        return f"HTTP {code} {reason}. {hints[reason]}"
+    return f"HTTP {code}. Check key, TTS permission, voice access and usage limits."
+
+
 def clips(config, intro, message, report=None):
     if report is None:
         report = {}
@@ -35,13 +55,7 @@ def clips(config, intro, message, report=None):
     try:
         return {"intro": synthesize(config, intro), "task": synthesize(config, message)}
     except requests.HTTPError as exc:
-        code = exc.response.status_code
-        report["elevenlabs"] = f"HTTP {code}. " + {
-            401: "Check API key, permissions and credits.",
-            403: "Check plan and voice access.",
-            404: "Check voice ID.",
-            429: "Check usage limits.",
-        }.get(code, "Check voice and provider status.")
+        report["elevenlabs"] = voice_error(exc.response)
     except requests.RequestException:
         report["elevenlabs"] = "Network error."
     except ValueError:

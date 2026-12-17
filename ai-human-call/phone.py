@@ -11,7 +11,7 @@ from twilio.twiml.voice_response import VoiceResponse
 from waitress import serve
 from subprocess import run
 
-from speech import clips
+from speech import clips, synthesize, voice_error
 from diagnostics import provider_report, explain
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
@@ -243,7 +243,6 @@ def attempt(c, client, event, message, audio=None):
             to=c["target"],
             from_=c["source"],
             url=c["url"] + "/voice/" + key + "/start",
-            method="POST",
             timeout=25,
             time_limit=150,
         )
@@ -296,7 +295,16 @@ def check(c):
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
-    for cmd in ("setup", "serve", "history", "check", "rename", "diagnose"):
+    for cmd in (
+        "setup",
+        "serve",
+        "history",
+        "check",
+        "rename",
+        "diagnose",
+        "test-voice",
+        "test-trial",
+    ):
         sub.add_parser(cmd)
     call = sub.add_parser("call")
     call.add_argument("event", choices=EVENTS)
@@ -313,6 +321,31 @@ def main():
                 print(json.dumps(dict(r)))
         return
     c = read_config(CONFIG)
+    if a.cmd == "test-voice":
+        if not c.get("eleven"):
+            sys.exit("No ElevenLabs key configured.")
+        try:
+            synthesize(c, "Hello.")
+        except requests.HTTPError as exc:
+            sys.exit(voice_error(exc.response))
+        except (requests.RequestException, ValueError):
+            sys.exit("Check ElevenLabs network access and audio settings.")
+        return print("ElevenLabs returned MP3 audio. No call placed.")
+    if a.cmd == "test-trial":
+        try:
+            client = Client(
+                c["sid"], c["token"], http_client=TwilioHttpClient(timeout=10)
+            )
+            client.calls.create(
+                to=c["target"],
+                from_=c["source"],
+                url="https://webhooks.twilio.com/v1/Voice/Template/voice_text_to_speech",
+            )
+        except Exception as exc:
+            sys.exit(explain(exc))
+        return print(
+            "Twilio accepted the sample request. Check your phone and Voice logs for delivery."
+        )
     if a.cmd == "diagnose":
         report = {
             "elevenlabs": (

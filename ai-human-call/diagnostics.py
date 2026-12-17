@@ -1,6 +1,7 @@
 """Allowlisted diagnostics. Never print raw provider responses or exceptions."""
 
 import sqlite3
+import re
 import requests
 from twilio.base.exceptions import TwilioRestException
 
@@ -18,8 +19,11 @@ HINTS = {
 
 def explain(exc):
     if isinstance(exc, TwilioRestException):
-        code = exc.code if isinstance(exc.code, int) else 0
+        raw = str(exc.code)
+        code = int(raw) if re.fullmatch(r"[0-9]{5,6}", raw) else None
         status = exc.status if isinstance(exc.status, int) else 0
+        if not code:
+            return f"Twilio HTTP {status}, no numeric provider code. Check the Voice trial request restrictions and Console logs."
         hint = HINTS.get(code, "Check Twilio Console error logs.")
         return f"Twilio HTTP {status}, code {code}. {hint}"
     if isinstance(exc, requests.Timeout):
@@ -44,6 +48,9 @@ def provider_report(client, c):
         else "not found among owned numbers; check verified caller IDs"
     )
     if report["account"] == "trial":
+        report["trial_note"] = (
+            "Trial numbers and sign-up recipients may be absent from these lists. Compare with Try out Voice. Outbound API options are restricted."
+        )
         report["trial_destination_listed"] = bool(
             client.outgoing_caller_ids.list(phone_number=c["target"], limit=1)
         )

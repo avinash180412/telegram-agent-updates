@@ -234,3 +234,39 @@ class Calls(unittest.TestCase):
             )
         )
         self.assertIn("401", info["elevenlabs"])
+
+    def test_string_code(self):
+        from twilio.base.exceptions import TwilioRestException
+
+        self.assertIn(
+            "21219",
+            phone.explain(TwilioRestException(400, "private", "secret", code="21219")),
+        )
+
+    def test_provider_tests(self):
+        import sys
+
+        with patch.object(
+            phone, "read_config", return_value=dict(self.c, sid="dummy", eleven="test")
+        ), patch.object(phone, "Client") as client, patch.object(
+            phone, "synthesize"
+        ) as synth:
+            with patch.object(sys, "argv", ["phone.py", "test-voice"]):
+                phone.main()
+                client.assert_not_called()
+            with patch.object(sys, "argv", ["phone.py", "test-trial"]):
+                phone.main()
+                synth.assert_called_once()
+                self.assertTrue(
+                    client.return_value.calls.create.call_args.kwargs["url"].startswith(
+                        "https://webhooks.twilio.com/"
+                    )
+                )
+
+    def test_voice_reason(self):
+        response = MagicMock(status_code=401)
+        response.json.return_value = {
+            "detail": {"status": "invalid_api_key", "message": "secret"}
+        }
+        self.assertIn("invalid_api_key", phone.voice_error(response))
+        self.assertNotIn("secret", phone.voice_error(response))
