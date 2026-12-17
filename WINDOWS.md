@@ -71,3 +71,7 @@ Try a harmless task. The host must allow local commands, outbound network access
 | Agent cannot call | Verify absolute paths, local account, command permissions and a timeout of at least 450 seconds |
 
 Read [privacy and limitations](ai-human-call/README.md#privacy) before enabling real work.
+
+### Check passes but Test reports error
+
+Run **Diagnose.bat** from the same Windows account as Setup. This checks the listener, recent local call ID presence and Twilio account and number records without dialing or synthesizing speech. A missing source can also be an external verified caller ID. If a trial destination is unlisted, check Verified Caller IDs in Twilio Console. This check cannot confirm all destination restrictions or ElevenLabs access. Test.bat reports separate ElevenLabs and Twilio errors when available. Check Twilio call logs before retrying to avoid a duplicate charge.

@@ -12,6 +12,7 @@ from waitress import serve
 from subprocess import run
 
 from speech import clips
+from diagnostics import provider_report, explain
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 from private_config import read_config, write_config
@@ -185,7 +186,7 @@ def listener(c):
                     method="POST",
                     timeout=8,
                     action_on_empty_result=True,
-                    **args
+                    **args,
                 )
 
             digits = form.get("Digits", "")
@@ -295,7 +296,7 @@ def check(c):
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
-    for cmd in ("setup", "serve", "history", "check", "rename"):
+    for cmd in ("setup", "serve", "history", "check", "rename", "diagnose"):
         sub.add_parser(cmd)
     call = sub.add_parser("call")
     call.add_argument("event", choices=EVENTS)
@@ -312,6 +313,38 @@ def main():
                 print(json.dumps(dict(r)))
         return
     c = read_config(CONFIG)
+    if a.cmd == "diagnose":
+        report = {
+            "elevenlabs": (
+                "configured (synthesis untested)"
+                if c.get("eleven")
+                else "not configured"
+            )
+        }
+        try:
+            check(c)
+            report["listener"] = "OK"
+        except Exception:
+            report["listener"] = "Check tunnel and restart listener."
+        try:
+            with db() as con:
+                last = con.execute(
+                    "SELECT sid,state FROM calls ORDER BY started DESC LIMIT 1"
+                ).fetchone()
+                if last:
+                    report["last_attempt"] = (
+                        "Twilio call ID saved"
+                        if last["sid"]
+                        else "No call ID saved. Check call creation."
+                    )
+            client = Client(
+                c["sid"], c["token"], http_client=TwilioHttpClient(timeout=10)
+            )
+            report.update(provider_report(client, c))
+        except Exception as exc:
+            report["error"] = explain(exc)
+        print(json.dumps(report, indent=2))
+        return
     if a.cmd == "rename":
         name = input("New spoken name: ").strip()
         if not re.fullmatch(r"[\w\u0900-\u097f .'-]{1,40}", name):
@@ -326,17 +359,23 @@ def main():
     if not 1 <= len(a.message.strip()) <= 400 or re.search(r"[\x00-\x1f]", a.message):
         p.error("Use 1 to 400 printable characters")
     audio = {}
+    info = {}
+    stage = "listener"
     try:
         check(c)
-        audio = clips(c, LANG[c["lang"]][0] + ", " + c["name"] + ".", a.message)
+        stage = "voice preparation"
+        audio = clips(c, LANG[c["lang"]][0] + ", " + c["name"] + ".", a.message, info)
+        stage = "Twilio call or status check"
         client = Client(c["sid"], c["token"], http_client=TwilioHttpClient(timeout=10))
         state, answer = attempt(c, client, a.event, a.message, audio)
         if state in ("busy", "no-answer") and c["retry"] == "y":
             time.sleep(20)
             state, answer = attempt(c, client, a.event, a.message, audio)
-    except Exception:
+    except Exception as exc:
+        info.update(stage=stage, error=explain(exc))
         state, answer = "error", ""
     result = dict(
+        **info,
         voice="elevenlabs" if audio else "twilio",
         event=a.event,
         state=state,

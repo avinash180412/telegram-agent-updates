@@ -198,3 +198,39 @@ class Calls(unittest.TestCase):
             clips.assert_called_once()
             self.assertEqual(attempt.call_count, 2)
             self.assertEqual(attempt.call_args_list[0], attempt.call_args_list[1])
+
+    def test_safe_errors(self):
+        from twilio.base.exceptions import TwilioRestException
+
+        error = TwilioRestException(
+            400, "private-url", "secret destination", code=21219
+        )
+        message = phone.explain(error)
+        self.assertIn("21219", message)
+        self.assertNotIn("secret", message)
+        self.assertNotIn("private", message)
+
+    def test_diagnose_no_call(self):
+        client = MagicMock()
+        account = client.api.accounts.return_value.fetch.return_value
+        account.type = "Trial"
+        account.status = "active"
+        client.incoming_phone_numbers.list.return_value = [
+            MagicMock(capabilities={"voice": True})
+        ]
+        client.outgoing_caller_ids.list.return_value = []
+        report = phone.provider_report(client, dict(self.c, sid="dummy"))
+        self.assertFalse(report["trial_destination_listed"])
+        self.assertEqual(report["source"], "voice enabled")
+        client.calls.create.assert_not_called()
+
+    @patch("speech.requests.post")
+    def test_speech_error(self, post):
+        post.return_value.status_code = 401
+        info = {}
+        self.assertFalse(
+            phone.clips(
+                dict(self.c, eleven="dummy", voice="sample"), "hello", "question", info
+            )
+        )
+        self.assertIn("401", info["elevenlabs"])
