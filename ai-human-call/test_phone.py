@@ -281,3 +281,25 @@ class Calls(unittest.TestCase):
         ) as save:
             phone.main()
             save.assert_called_once_with(dict(self.c, token="z" * 32))
+
+    def test_callback_minimal(self):
+        import sys
+
+        with patch.object(sys, "argv", ["phone.py", "test-callback"]), patch.object(
+            phone, "read_config", return_value=dict(self.c, sid="dummy", eleven="dummy")
+        ), patch.object(phone, "check"), patch.object(
+            phone, "Client"
+        ) as constructor, patch(
+            "speech.requests.post"
+        ) as post, patch.object(
+            phone, "run"
+        ) as fallback:
+            calls = constructor.return_value.calls
+            calls.create.return_value.sid = "test"
+            calls.return_value.fetch.return_value.status = "busy"
+            with self.assertRaises(SystemExit):
+                phone.main()
+            calls.create.assert_called_once()
+            self.assertEqual(set(calls.create.call_args.kwargs), {"to", "from_", "url"})
+            post.assert_not_called()
+            fallback.assert_not_called()

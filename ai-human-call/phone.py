@@ -239,15 +239,16 @@ def attempt(c, client, event, message, audio=None):
                 (key, part, secrets.token_urlsafe(32), data, start + 180),
             )
     try:
+        c["dial_stage"] = "Twilio call creation"
         call = client.calls.create(
             to=c["target"],
             from_=c["source"],
             url=c["url"] + "/voice/" + key + "/start",
-            timeout=25,
-            time_limit=150,
+            **({} if c.get("minimal") else {"timeout": 25, "time_limit": 150}),
         )
         with db() as con:
             con.execute("UPDATE calls SET sid=? WHERE id=?", (call.sid, key))
+        c["dial_stage"] = "Twilio status check after call creation"
         check = 0
         while time.time() < start + 180:
             with db() as con:
@@ -305,9 +306,11 @@ def main():
         "diagnose",
         "test-voice",
         "test-trial",
+        "test-callback",
     ):
         sub.add_parser(cmd)
     call = sub.add_parser("call")
+    call.add_argument("--minimal", action="store_true")
     call.add_argument("event", choices=EVENTS)
     call.add_argument("message")
     os.umask(0o077)
@@ -397,6 +400,16 @@ def main():
         return print("Public listener matches local configuration.")
     if a.cmd == "serve":
         return serve(listener(c), host="127.0.0.1", port=8765)
+    if a.cmd == "test-callback":
+        a.minimal = True
+        a.event = "review"
+        a.message = (
+            "आपका पसंदीदा रंग क्या है?"
+            if c["lang"] == "hi-IN"
+            else "What is your favorite color?"
+        )
+        c.update(eleven="", retry="n", fallback="n")
+    c["minimal"] = a.minimal
     if not 1 <= len(a.message.strip()) <= 400 or re.search(r"[\x00-\x1f]", a.message):
         p.error("Use 1 to 400 printable characters")
     audio = {}
@@ -413,7 +426,7 @@ def main():
             time.sleep(20)
             state, answer = attempt(c, client, a.event, a.message, audio)
     except Exception as exc:
-        info.update(stage=stage, error=explain(exc))
+        info.update(stage=c.get("dial_stage", stage), error=explain(exc))
         state, answer = "error", ""
     result = dict(
         **info,

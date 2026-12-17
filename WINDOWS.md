@@ -83,3 +83,11 @@ Run **Diagnose.bat** from the same Windows account as Setup. This checks the lis
 - A successful sample does not establish that custom outbound webhooks are enabled. Check the [Voice trial restrictions](https://www.twilio.com/docs/usage/trials/try-out-voice#using-the-voice-api) and compare the Console's Try out Voice request. Trial numbers and automatically verified recipients may be absent from the legacy number lists.
 
 After rotating your primary Twilio Auth Token in the Twilio Console, run UpdateToken.bat to replace just the local token and restart Start.bat. TestTrial.bat uses the Twilio speech recognition sample. Its responses stay with the sample and cannot approve agent actions. Never enter a PIN or share sensitive information during this test.
+
+### Sample rings but custom calls return HTTP 400
+
+Run TestCallback.bat once with the listener and tunnel active. It uses Twilio voice, skips Telegram and retries, and sends only To, From and your webhook URL. This consumes call minutes. Enter your dedicated PIN only on the expected call and answer the color question. If creation is rejected, check Twilio Voice logs and trial URL restrictions. A status lookup error means a call was already created.
+
+If feedback succeeds, try the full voice path in Command Prompt with the same minimal request. This uses provider timeout defaults in place of the app's ringing and duration limits and may use synthesis credits and your configured retry.
+
+    .venv\Scripts\python.exe ai-human-call\phone.py call --minimal review "What is your favorite color?"
