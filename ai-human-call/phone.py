@@ -109,12 +109,25 @@ def db():
             con.execute(
                 "CREATE TABLE IF NOT EXISTS media (id TEXT, part TEXT, ticket TEXT PRIMARY KEY, audio BLOB, expires INTEGER)"
             )
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS trial_links(id TEXT PRIMARY KEY, digest TEXT, expires INTEGER)"
+            )
             con.execute("BEGIN IMMEDIATE")
+            con.execute("DELETE FROM trial_links WHERE expires<=?", (time.time(),))
             con.execute("DELETE FROM media WHERE expires <= ?", (time.time(),))
             con.execute("DELETE FROM calls WHERE started < ?", (time.time() - 604800,))
             yield con
     finally:
         con.close()
+
+
+def trial_url(con, c, key, step, started):
+    ticket = secrets.token_urlsafe(32)
+    con.execute(
+        "INSERT OR REPLACE INTO trial_links VALUES(?,?,?)",
+        (key, hashlib.sha256(ticket.encode()).hexdigest(), started + 180),
+    )
+    return c["url"] + "/voice/" + key + "/" + step + "/" + ticket
 
 
 def listener(c):
@@ -157,7 +170,8 @@ def listener(c):
         return response
 
     @app.route("/voice/<key>/<step>", methods=["GET", "POST"])
-    def voice(key, step):
+    @app.post("/voice/<key>/<step>/<ticket>")
+    def voice(key, step, ticket=None):
         def reject(reason, status=403):
             g.reason = reason
             abort(status)
@@ -167,13 +181,13 @@ def listener(c):
         if request.query_string:
             signed_url += "?" + request.query_string.decode("latin1")
         signature = request.headers.get("X-Twilio-Signature", "")
-        if not signature:
+        if not signature and not ticket:
             reject("missing signature")
-        if not RequestValidator(c["token"]).validate(
+        if signature and not RequestValidator(c["token"]).validate(
             signed_url, request.form, signature
         ):
             reject("invalid signature")
-        if step == "probe":
+        if step == "probe" and not ticket:
             return Response("<Response><Hangup/></Response>", mimetype="text/xml")
         if request.method != "POST" and (request.method != "GET" or step != "start"):
             reject("POST required", 405)
@@ -184,7 +198,23 @@ def listener(c):
                 reject("unknown or expired call")
             if not row["sid"]:
                 reject("call registration pending")
-            if not form.get("CallSid") or row["sid"] != form.get("CallSid"):
+            if ticket:
+                link = con.execute(
+                    "SELECT digest FROM trial_links WHERE id=?", (key,)
+                ).fetchone()
+                if (
+                    row["event"] == "approval"
+                    or not link
+                    or not hmac.compare_digest(
+                        link["digest"], hashlib.sha256(ticket.encode()).hexdigest()
+                    )
+                ):
+                    reject("invalid or consumed trial link")
+                if form.get("CallSid") and row["sid"] != form["CallSid"]:
+                    reject("mismatched call ID")
+                con.execute("DELETE FROM trial_links WHERE id=?", (key,))
+                g.reason = "trial link accepted"
+            elif not form.get("CallSid") or row["sid"] != form.get("CallSid"):
                 reject("missing or mismatched call ID")
             if step != row["state"] or step not in ("start", "pin", "reply"):
                 reject("duplicate or unexpected step", 409)
@@ -209,7 +239,11 @@ def listener(c):
                     else dict(input="speech", language=lang, speech_timeout="auto")
                 )
                 return v.gather(
-                    action=url.rsplit("/", 1)[0] + "/" + stage,
+                    action=(
+                        trial_url(con, c, key, stage, row["started"])
+                        if ticket
+                        else url.rsplit("/", 1)[0] + "/" + stage
+                    ),
                     method="POST",
                     timeout=8,
                     action_on_empty_result=True,
@@ -260,6 +294,9 @@ def attempt(c, client, event, message, audio=None):
             "INSERT INTO calls VALUES(?,?,?,?,NULL,'start','')",
             (key, start, event, message),
         )
+        start_url = c["url"] + "/voice/" + key + "/start"
+        if c.get("trial_links") and event != "approval":
+            start_url = trial_url(con, c, key, "start", start)
         for part, data in (audio or {}).items():
             con.execute(
                 "INSERT INTO media VALUES(?,?,?,?,?)",
@@ -270,7 +307,7 @@ def attempt(c, client, event, message, audio=None):
         call = client.calls.create(
             to=c["target"],
             from_=c["source"],
-            url=c["url"] + "/voice/" + key + "/start",
+            url=start_url,
             **({} if c.get("minimal") else {"timeout": 25, "time_limit": 150}),
         )
         with db() as con:
@@ -355,9 +392,12 @@ def main():
         "test-trial",
         "test-callback",
     ):
-        sub.add_parser(cmd)
+        parser = sub.add_parser(cmd)
+        if cmd == "test-callback":
+            parser.add_argument("--trial-links", action="store_true")
     call = sub.add_parser("call")
     call.add_argument("--minimal", action="store_true")
+    call.add_argument("--trial-links", action="store_true")
     call.add_argument("event", choices=EVENTS)
     call.add_argument("message")
     os.umask(0o077)
@@ -457,11 +497,14 @@ def main():
             else "What is your favorite color?"
         )
         c.update(eleven="", retry="n", fallback="n")
-    c["minimal"] = a.minimal
+    c["trial_links"] = getattr(a, "trial_links", False)
+    if c["trial_links"] and a.event == "approval":
+        p.error("Approvals require signed Twilio callbacks.")
+    c["minimal"] = a.minimal or c["trial_links"]
     if not 1 <= len(a.message.strip()) <= 400 or re.search(r"[\x00-\x1f]", a.message):
         p.error("Use 1 to 400 printable characters")
     audio = {}
-    info = {}
+    info = {"callback_auth": "trial_link"} if c["trial_links"] else {}
     stage = "listener"
     try:
         check(c)

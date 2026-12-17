@@ -102,3 +102,11 @@ Restart Start.bat after updates. Check.bat now sends a simulated signed POST to 
 - HTTP 200 — the listener returned instructions. Check the next callback and Twilio's logs if audio still fails.
 
 Never share request URLs, form bodies, credentials or PINs. Unconfirmed calls grant no permission.
+
+### Missing signature on a real start request
+
+Check.bat sends its own signature, so a pass cannot confirm that Twilio's trial proxy forwards one. Normal calls still reject unsigned callbacks. To try an alternative for low-risk feedback only, restart Start.bat and run TestTrialLink.bat. This makes one real call with Twilio speech, no ElevenLabs and no retry. Use a unique call PIN only on the expected call. Answer with a color. If feedback succeeds, you can opt in for an individual non-sensitive task with ElevenLabs.
+
+    .venv\Scripts\python.exe ai-human-call\phone.py call --trial-links review "What color should the page be?"
+
+Each step accepts a fresh single-use bearer URL within three minutes of call creation. This authorizes whoever holds that URL, without proving Twilio sent the request. Disable proxy logging and inspection. Never share links, request captures or logs containing URLs. Treat transcripts as unverified suggestions. Never use them for permissions or sensitive operations. Approval calls cannot use this mode. If the trial proxy drops fields or rewrites URLs the test can still fail. Only share lines starting with Callback from Start.bat.

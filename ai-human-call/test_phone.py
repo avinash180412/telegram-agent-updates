@@ -326,3 +326,46 @@ class Calls(unittest.TestCase):
             self.client.get(path + "&x=y", headers=headers).status_code, 403
         )
         self.assertEqual(self.client.get(path, headers=headers).status_code, 200)
+
+    def link(self, event="review"):
+        with phone.db() as con:
+            con.execute("UPDATE calls SET event=?", (event,))
+            return phone.trial_url(con, self.c, "abc", "start", int(time.time()))
+
+    def test_trial_links(self):
+        url = self.link()
+
+        def next_step(result):
+            self.assertEqual(result.status_code, 200)
+            return ElementTree.fromstring(result.data).find("Gather").attrib["action"]
+
+        self.assertEqual(self.client.post(url + "x").status_code, 403)
+        self.assertEqual(
+            self.client.post(url, data={"CallSid": "other"}).status_code, 403
+        )
+        self.assertEqual(
+            self.client.post(url, headers={"X-Twilio-Signature": "wrong"}).status_code,
+            403,
+        )
+        pin = next_step(self.client.post(url))
+        self.assertEqual(self.client.post(url).status_code, 403)
+        reply = next_step(self.client.post(pin, data={"Digits": "123456"}))
+        self.assertEqual(self.client.post(pin).status_code, 403)
+        self.client.post(reply, data={"SpeechResult": "blue"})
+        self.assertEqual(tuple(self.state()), ("feedback", "blue"))
+        self.assertEqual(self.client.post(reply).status_code, 403)
+
+    def test_link_cannot_approve(self):
+        self.assertEqual(self.client.post(self.link("approval")).status_code, 403)
+
+    def test_link_wrong_pin(self):
+        pin = (
+            ElementTree.fromstring(self.client.post(self.link()).data)
+            .find("Gather")
+            .attrib["action"]
+        )
+        self.client.post(pin, data={"Digits": "000000"})
+        self.assertEqual(self.state()[0], "unconfirmed")
+        self.assertEqual(
+            self.client.post(pin, data={"Digits": "123456"}).status_code, 403
+        )
