@@ -3,7 +3,8 @@ import argparse, getpass, hashlib, hmac, json, os, re, secrets, sqlite3, sys, ti
 from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from flask import g, Flask, request, abort, Response
+from io import BytesIO
+from flask import send_file, g, Flask, request, abort, Response
 from twilio.request_validator import RequestValidator
 from twilio.rest import Client
 from twilio.http.http_client import TwilioHttpClient
@@ -143,20 +144,32 @@ def listener(c):
     def audio(ticket):
         with db() as con:
             item = con.execute(
-                """SELECT audio FROM media JOIN calls USING(id)
+                """SELECT audio,part FROM media JOIN calls USING(id)
             WHERE ticket=? AND (part='intro' OR state IN ('reply','delivered','feedback','approved','declined'))""",
                 (ticket,),
             ).fetchone()
             if not item:
                 abort(404)
-            return Response(
-                item["audio"],
+            g.part = item["part"]
+            response = send_file(
+                BytesIO(item["audio"]),
                 mimetype="audio/mpeg",
-                headers={"Cache-Control": "private, no-store"},
+                conditional=True,
+                etag=False,
             )
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
 
     @app.after_request
     def trace(response):
+        if request.path.startswith("/audio/"):
+            phase = (
+                "preflight" if request.headers.get("X-Agent-Probe") == "1" else "fetch"
+            )
+            print(
+                f"Audio {phase} {request.method} {getattr(g,'part','unknown')} HTTP {response.status_code}",
+                flush=True,
+            )
         if request.path.startswith("/voice/"):
             step = (request.view_args or {}).get("step")
             label = step if step in ("start", "pin", "reply", "probe") else "unknown"
@@ -286,6 +299,27 @@ def listener(c):
     return app
 
 
+def audio_ready(c, key, expected):
+    with db() as con:
+        ticket = con.execute(
+            "SELECT ticket FROM media WHERE id=? AND part='intro'", (key,)
+        ).fetchone()["ticket"]
+    try:
+        r = requests.get(
+            c["url"] + "/audio/" + ticket + ".mp3",
+            headers={"X-Agent-Probe": "1"},
+            timeout=5,
+            allow_redirects=False,
+        )
+        return (
+            r.status_code == 200
+            and r.headers.get("Content-Type", "").startswith("audio/mpeg")
+            and r.content == expected
+        )
+    except requests.RequestException:
+        return False
+
+
 def attempt(c, client, event, message, audio=None):
     key = secrets.token_hex(16)
     start = int(time.time())
@@ -303,6 +337,15 @@ def attempt(c, client, event, message, audio=None):
                 (key, part, secrets.token_urlsafe(32), data, start + 180),
             )
     try:
+        if audio and "intro" in audio:
+            c["dial_stage"] = "Audio preflight"
+            if not audio_ready(c, key, audio["intro"]):
+                with db() as con:
+                    con.execute("DELETE FROM media WHERE id=?", (key,))
+                audio.clear()
+                c["audio_check"] = "Public MP3 check failed. Using Twilio speech."
+            else:
+                c["audio_check"] = "Public MP3 check passed."
         c["dial_stage"] = "Twilio call creation"
         call = client.calls.create(
             to=c["target"],
@@ -396,6 +439,7 @@ def main():
         if cmd == "test-callback":
             parser.add_argument("--trial-links", action="store_true")
     call = sub.add_parser("call")
+    call.add_argument("--twilio-only", action="store_true")
     call.add_argument("--minimal", action="store_true")
     call.add_argument("--trial-links", action="store_true")
     call.add_argument("event", choices=EVENTS)
@@ -497,6 +541,8 @@ def main():
             else "What is your favorite color?"
         )
         c.update(eleven="", retry="n", fallback="n")
+    if getattr(a, "twilio_only", False):
+        c["eleven"] = ""
     c["trial_links"] = getattr(a, "trial_links", False)
     if c["trial_links"] and a.event == "approval":
         p.error("Approvals require signed Twilio callbacks.")
@@ -521,6 +567,10 @@ def main():
         state, answer = "error", ""
     if a.cmd == "test-callback":
         info["elevenlabs"] = "skipped for callback test"
+    if getattr(a, "twilio_only", False):
+        info["elevenlabs"] = "skipped by request"
+    if "audio_check" in c:
+        info["audio_check"] = c["audio_check"]
     result = dict(
         **info,
         voice="elevenlabs" if audio else "twilio",
@@ -548,7 +598,7 @@ def main():
             ).returncode
             == 0
         )
-    print(json.dumps(result))
+    print(json.dumps(result, ensure_ascii=not sys.stdout.isatty()))
     if state not in ("approved", "declined", "feedback", "delivered"):
         raise SystemExit(2)
 

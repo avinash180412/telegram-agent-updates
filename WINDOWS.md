@@ -110,3 +110,11 @@ Check.bat sends its own signature, so a pass cannot confirm that Twilio's trial 
     .venv\Scripts\python.exe ai-human-call\phone.py call --trial-links review "What color should the page be?"
 
 Each step accepts a fresh single-use bearer URL within three minutes of call creation. This authorizes whoever holds that URL, without proving Twilio sent the request. Disable proxy logging and inspection. Never share links, request captures or logs containing URLs. Treat transcripts as unverified suggestions. Never use them for permissions or sensitive operations. Approval calls cannot use this mode. If the trial proxy drops fields or rewrites URLs the test can still fail. Only share lines starting with Callback from Start.bat.
+
+### Trial link works with Twilio but fails with ElevenLabs
+
+Keep your saved voice. For non-sensitive feedback, choose Twilio speech per call and skip synthesis credits.
+
+    .venv\Scripts\python.exe ai-human-call\phone.py call --trial-links --twilio-only review "आपका पसंदीदा रंग क्या है?"
+
+Without --twilio-only the app checks the greeting MP3 through the public tunnel before dialing. A failed check switches both clips to Twilio speech for that attempt. The task stays behind the PIN. The listener supports range requests. Audio preflight lines show the app's own request. Audio fetch lines show a separate request. HTTP 200 or 206 indicates bytes were served, not proof of playback. An error after dialing does not trigger a second call for audio fallback. Check Voice logs for media errors and share only Audio and Callback status lines, never request URLs.

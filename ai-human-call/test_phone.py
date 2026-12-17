@@ -369,3 +369,37 @@ class Calls(unittest.TestCase):
         self.assertEqual(
             self.client.post(pin, data={"Digits": "123456"}).status_code, 403
         )
+
+    def test_audio_preflight_and_range(self):
+        with phone.db() as con:
+            con.execute(
+                "INSERT INTO media VALUES('abc','intro','demo',?,?)",
+                (b"sound", int(time.time()) + 90),
+            )
+
+        def get(url, **kwargs):
+            response = self.client.get(url, headers=kwargs["headers"])
+            return MagicMock(
+                content=response.data,
+                status_code=response.status_code,
+                headers=response.headers,
+            )
+
+        with patch("phone.requests.get", side_effect=get):
+            self.assertTrue(phone.audio_ready(self.c, "abc", b"sound"))
+            self.assertFalse(phone.audio_ready(self.c, "abc", b"wrong"))
+        response = self.client.get("/audio/demo.mp3", headers={"Range": "bytes=0-2"})
+        self.assertEqual(response.status_code, 206)
+        self.assertEqual(response.data, b"sou")
+
+    def test_audio_failure_falls_back(self):
+        client = MagicMock()
+        client.calls.create.return_value.sid = "test"
+        client.calls.return_value.fetch.return_value.status = "busy"
+        audio = {"intro": b"sample", "task": b"private"}
+        with patch.object(phone, "audio_ready", return_value=False):
+            phone.attempt(self.c, client, "review", "hello", audio)
+        self.assertEqual(audio, {})
+        with phone.db() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM media").fetchone()[0], 0)
+        client.calls.create.assert_called_once()
