@@ -3,7 +3,7 @@ import argparse, getpass, hashlib, hmac, json, os, re, secrets, sqlite3, sys, ti
 from pathlib import Path
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from flask import Flask, request, abort, Response
+from flask import g, Flask, request, abort, Response
 from twilio.request_validator import RequestValidator
 from twilio.rest import Client
 from twilio.http.http_client import TwilioHttpClient
@@ -142,25 +142,52 @@ def listener(c):
                 headers={"Cache-Control": "private, no-store"},
             )
 
-    @app.post("/voice/<key>/<step>")
+    @app.after_request
+    def trace(response):
+        if request.path.startswith("/voice/"):
+            step = (request.view_args or {}).get("step")
+            label = step if step in ("start", "pin", "reply", "probe") else "unknown"
+            reason = getattr(
+                g, "reason", "response" if response.status_code == 200 else "failed"
+            )
+            print(
+                f"Callback {request.method} {label} HTTP {response.status_code} {reason}",
+                flush=True,
+            )
+        return response
+
+    @app.route("/voice/<key>/<step>", methods=["GET", "POST"])
     def voice(key, step):
-        form = request.form
+        def reject(reason, status=403):
+            g.reason = reason
+            abort(status)
+
         url = c["url"] + request.path
+        signed_url = url
+        if request.query_string:
+            signed_url += "?" + request.query_string.decode("latin1")
+        signature = request.headers.get("X-Twilio-Signature", "")
+        if not signature:
+            reject("missing signature")
         if not RequestValidator(c["token"]).validate(
-            url, form, request.headers.get("X-Twilio-Signature", "")
+            signed_url, request.form, signature
         ):
-            abort(403)
+            reject("invalid signature")
+        if step == "probe":
+            return Response("<Response><Hangup/></Response>", mimetype="text/xml")
+        if request.method != "POST" and (request.method != "GET" or step != "start"):
+            reject("POST required", 405)
+        form = request.args if request.method == "GET" else request.form
         with db() as con:
             row = con.execute("SELECT * FROM calls WHERE id=?", (key,)).fetchone()
-            if (
-                not row
-                or not row["sid"]
-                or row["sid"] != form.get("CallSid")
-                or row["started"] + 180 <= time.time()
-            ):
-                abort(403)
+            if not row or row["started"] + 180 <= time.time():
+                reject("unknown or expired call")
+            if not row["sid"]:
+                reject("call registration pending")
+            if not form.get("CallSid") or row["sid"] != form.get("CallSid"):
+                reject("missing or mismatched call ID")
             if step != row["state"] or step not in ("start", "pin", "reply"):
-                abort(409)
+                reject("duplicate or unexpected step", 409)
             v = VoiceResponse()
             lang = c["lang"]
             intro, pin, choice, speak, thanks, voice_name = LANG[lang]
@@ -293,6 +320,26 @@ def check(c):
         raise ValueError("Listener mismatch")
 
 
+def probe(c):
+    url = c["url"] + "/voice/" + secrets.token_hex(16) + "/probe"
+    fields = {"CallSid": "probe"}
+    signature = RequestValidator(c["token"]).compute_signature(url, fields)
+    try:
+        result = requests.post(
+            url,
+            data=fields,
+            headers={"X-Twilio-Signature": signature},
+            timeout=5,
+            allow_redirects=False,
+        )
+    except requests.RequestException:
+        sys.exit("Callback POST failed. Check tunnel connectivity.")
+    if result.status_code != 200 or result.content != b"<Response><Hangup/></Response>":
+        sys.exit(
+            f"Callback probe failed (HTTP {result.status_code}). Check Start.bat and restart the updated listener."
+        )
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -397,7 +444,8 @@ def main():
         return save(c)
     if a.cmd == "check":
         check(c)
-        return print("Public listener matches local configuration.")
+        probe(c)
+        return print("Listener and simulated signed callback POST passed.")
     if a.cmd == "serve":
         return serve(listener(c), host="127.0.0.1", port=8765)
     if a.cmd == "test-callback":
@@ -428,6 +476,8 @@ def main():
     except Exception as exc:
         info.update(stage=c.get("dial_stage", stage), error=explain(exc))
         state, answer = "error", ""
+    if a.cmd == "test-callback":
+        info["elevenlabs"] = "skipped for callback test"
     result = dict(
         **info,
         voice="elevenlabs" if audio else "twilio",

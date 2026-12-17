@@ -91,3 +91,14 @@ Run TestCallback.bat once with the listener and tunnel active. It uses Twilio vo
 If feedback succeeds, try the full voice path in Command Prompt with the same minimal request. This uses provider timeout defaults in place of the app's ringing and duration limits and may use synthesis credits and your configured retry.
 
     .venv\Scripts\python.exe ai-human-call\phone.py call --minimal review "What is your favorite color?"
+
+### Phone rings but announces a server error
+
+Restart Start.bat after updates. Check.bat now sends a simulated signed POST to your listener through the public origin. No call is placed. A pass confirms local signing and routing only. Keep Start.bat visible during one TestCallback.bat attempt. Share only the lines beginning with Callback. The probe line represents Check.bat. Look for start, pin and reply during a real call.
+
+- No start line — inspect Voice logs in Twilio Console for a fetch error, timeout or a trial restriction.
+- HTTP 403 — read the reason. Verify the current primary token, exact HTTPS origin and proxy header forwarding. Keep signature validation enabled.
+- HTTP 409 — a repeated or out-of-order step arrived.
+- HTTP 200 — the listener returned instructions. Check the next callback and Twilio's logs if audio still fails.
+
+Never share request URLs, form bodies, credentials or PINs. Unconfirmed calls grant no permission.

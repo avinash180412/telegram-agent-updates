@@ -303,3 +303,26 @@ class Calls(unittest.TestCase):
             self.assertEqual(set(calls.create.call_args.kwargs), {"to", "from_", "url"})
             post.assert_not_called()
             fallback.assert_not_called()
+
+    def test_probe(self):
+        def post(url, **kwargs):
+            response = self.client.post(
+                url, data=kwargs["data"], headers=kwargs["headers"]
+            )
+            return MagicMock(status_code=response.status_code, content=response.data)
+
+        with patch("phone.requests.post", side_effect=post):
+            phone.probe(self.c)
+        self.assertEqual(self.client.post("/voice/abc/probe").status_code, 403)
+        self.assertEqual(self.state()[0], "start")
+
+    def test_signed_start_query(self):
+        path = "/voice/abc/start?CallSid=sid"
+        sig = phone.RequestValidator("dummy").compute_signature(
+            self.c["url"] + path, {}
+        )
+        headers = {"X-Twilio-Signature": sig}
+        self.assertEqual(
+            self.client.get(path + "&x=y", headers=headers).status_code, 403
+        )
+        self.assertEqual(self.client.get(path, headers=headers).status_code, 200)
