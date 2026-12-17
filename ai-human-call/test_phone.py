@@ -257,10 +257,10 @@ class Calls(unittest.TestCase):
             with patch.object(sys, "argv", ["phone.py", "test-trial"]):
                 phone.main()
                 synth.assert_called_once()
-                self.assertTrue(
-                    client.return_value.calls.create.call_args.kwargs["url"].startswith(
-                        "https://webhooks.twilio.com/"
-                    )
+                client.return_value.calls.create.assert_called_once_with(
+                    to=self.c["target"],
+                    from_=self.c["source"],
+                    url="https://webhooks.twilio.com/v1/Voice/Template/voice_speech_recognition",
                 )
 
     def test_voice_reason(self):
@@ -270,3 +270,14 @@ class Calls(unittest.TestCase):
         }
         self.assertIn("invalid_api_key", phone.voice_error(response))
         self.assertNotIn("secret", phone.voice_error(response))
+
+    def test_update_token(self):
+        import sys
+
+        with patch.object(sys, "argv", ["phone.py", "update-token"]), patch.object(
+            phone, "read_config", return_value=self.c.copy()
+        ), patch.object(phone.getpass, "getpass", return_value="z" * 32), patch.object(
+            phone, "save"
+        ) as save:
+            phone.main()
+            save.assert_called_once_with(dict(self.c, token="z" * 32))

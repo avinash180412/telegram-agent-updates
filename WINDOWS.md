@@ -81,3 +81,5 @@ Run **Diagnose.bat** from the same Windows account as Setup. This checks the lis
 - TestVoice.bat synthesizes one short phrase and discards the audio. It can consume ElevenLabs credits. It never dials.
 - TestTrial.bat places one real call using Twilio's sample voice template. It skips ElevenLabs, your tunnel and the agent's PIN flow. It can consume minutes. Do not enter a PIN during this test.
 - A successful sample does not establish that custom outbound webhooks are enabled. Check the [Voice trial restrictions](https://www.twilio.com/docs/usage/trials/try-out-voice#using-the-voice-api) and compare the Console's Try out Voice request. Trial numbers and automatically verified recipients may be absent from the legacy number lists.
+
+After rotating your primary Twilio Auth Token in the Twilio Console, run UpdateToken.bat to replace just the local token and restart Start.bat. TestTrial.bat uses the Twilio speech recognition sample. Its responses stay with the sample and cannot approve agent actions. Never enter a PIN or share sensitive information during this test.

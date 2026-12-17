@@ -301,6 +301,7 @@ def main():
         "history",
         "check",
         "rename",
+        "update-token",
         "diagnose",
         "test-voice",
         "test-trial",
@@ -339,7 +340,7 @@ def main():
             client.calls.create(
                 to=c["target"],
                 from_=c["source"],
-                url="https://webhooks.twilio.com/v1/Voice/Template/voice_text_to_speech",
+                url="https://webhooks.twilio.com/v1/Voice/Template/voice_speech_recognition",
             )
         except Exception as exc:
             sys.exit(explain(exc))
@@ -378,6 +379,13 @@ def main():
             report["error"] = explain(exc)
         print(json.dumps(report, indent=2))
         return
+    if a.cmd == "update-token":
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        token = getpass.getpass("New primary Twilio Auth Token: ").strip()
+        if not re.fullmatch(r"[A-Za-z0-9]{32}", token):
+            sys.exit("Invalid token format. Settings unchanged.")
+        c["token"] = token
+        return save(c)
     if a.cmd == "rename":
         name = input("New spoken name: ").strip()
         if not re.fullmatch(r"[\w\u0900-\u097f .'-]{1,40}", name):
